@@ -50,18 +50,16 @@ private fun solveChallenge(html: String): String? {
 object Api {
     private var testCookie: String? = null
 
-    private fun post(body: String): Pair<Int, String> {
-        val conn = URL(API_URL).openConnection() as HttpURLConnection
+    private fun get(query: String): Pair<Int, String> {
+        val conn = URL(API_URL + "&" + query).openConnection() as HttpURLConnection
         try {
-            conn.requestMethod = "POST"
+            conn.requestMethod = "GET"
             conn.connectTimeout = 10000
             conn.readTimeout = 10000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
             val c = testCookie
             if (c != null) conn.setRequestProperty("Cookie", "__test=$c")
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
@@ -74,22 +72,24 @@ object Api {
     suspend fun call(action: String, params: Map<String, String>): JSONObject = withContext(Dispatchers.IO) {
         val all = HashMap<String, String>(params)
         all["action"] = action
-        val body = all.entries.joinToString("&") {
+        val query = all.entries.joinToString("&") {
             URLEncoder.encode(it.key, "UTF-8") + "=" + URLEncoder.encode(it.value, "UTF-8")
         }
-        var reply = post(body)
+        var step = "1"
+        var reply = get(query)
         var parsed = parseJson(reply.second)
         if (parsed == null && reply.second.contains("aes.js")) {
             val cookie = solveChallenge(reply.second)
+            step = if (cookie == null) "1-nocookie" else "2-cookie" + cookie.length
             if (cookie != null) {
                 testCookie = cookie
-                reply = post(body)
+                reply = get(query)
                 parsed = parseJson(reply.second)
             }
         }
         if (parsed == null) {
-            val snippet = reply.second.replace(Regex("\\s+"), " ").take(160)
-            throw ApiError("Bad reply from server (HTTP " + reply.first + "): " + snippet)
+            val snippet = reply.second.replace(Regex("\\s+"), " ").take(140)
+            throw ApiError("Bad reply [step " + step + "] HTTP " + reply.first + ": " + snippet)
         }
         parsed
     }
