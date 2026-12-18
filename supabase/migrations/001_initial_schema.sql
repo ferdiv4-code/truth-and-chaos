@@ -1,0 +1,27 @@
+create extension if not exists pgcrypto;
+create table public.profiles(id uuid primary key references auth.users(id) on delete cascade, username text unique not null, display_name text, avatar_url text, created_at timestamptz default now(), last_seen timestamptz);
+create table public.friend_requests(id uuid primary key default gen_random_uuid(), sender_id uuid references public.profiles(id) on delete cascade, receiver_id uuid references public.profiles(id) on delete cascade, status text not null default 'pending' check(status in('pending','accepted','rejected','cancelled')), created_at timestamptz default now(), unique(sender_id,receiver_id), check(sender_id<>receiver_id));
+create table public.conversations(id uuid primary key default gen_random_uuid(), created_at timestamptz default now());
+create table public.conversation_members(conversation_id uuid references public.conversations(id) on delete cascade,user_id uuid references public.profiles(id) on delete cascade,primary key(conversation_id,user_id));
+create table public.messages(id uuid primary key default gen_random_uuid(),conversation_id uuid references public.conversations(id) on delete cascade,sender_id uuid references public.profiles(id) on delete cascade,body text not null check(char_length(body) between 1 and 4000),created_at timestamptz default now(),read_at timestamptz);
+create table public.rooms(id uuid primary key default gen_random_uuid(),code text unique not null,host_id uuid references public.profiles(id) on delete cascade,name text not null default 'Private Party',status text not null default 'lobby' check(status in('lobby','playing','finished')),state jsonb not null default '{}'::jsonb,adult_mode boolean not null default false,created_at timestamptz default now());
+create table public.room_members(room_id uuid references public.rooms(id) on delete cascade,user_id uuid references public.profiles(id) on delete cascade,ready boolean default false,joined_at timestamptz default now(),primary key(room_id,user_id));
+create table public.room_events(id bigint generated always as identity primary key,room_id uuid references public.rooms(id) on delete cascade,actor_id uuid references public.profiles(id) on delete set null,event_type text not null,payload jsonb default '{}'::jsonb,created_at timestamptz default now());
+-- RLS enabled; policies are deliberately conservative starter policies. Secure room mutations should be done through RPC/Edge Functions.
+alter table public.profiles enable row level security; alter table public.friend_requests enable row level security; alter table public.conversations enable row level security; alter table public.conversation_members enable row level security; alter table public.messages enable row level security; alter table public.rooms enable row level security; alter table public.room_members enable row level security; alter table public.room_events enable row level security;
+create policy profile_read_auth on public.profiles for select to authenticated using(true);
+create policy profile_self_insert on public.profiles for insert to authenticated with check(id=auth.uid());
+create policy profile_self_update on public.profiles for update to authenticated using(id=auth.uid()) with check(id=auth.uid());
+create policy friend_request_participant_read on public.friend_requests for select to authenticated using(sender_id=auth.uid() or receiver_id=auth.uid());
+create policy friend_request_sender_insert on public.friend_requests for insert to authenticated with check(sender_id=auth.uid());
+create policy friend_request_participant_update on public.friend_requests for update to authenticated using(sender_id=auth.uid() or receiver_id=auth.uid()) with check(sender_id=auth.uid() or receiver_id=auth.uid());
+create policy conversation_members_self_read on public.conversation_members for select to authenticated using(user_id=auth.uid());
+create policy messages_member_read on public.messages for select to authenticated using(exists(select 1 from public.conversation_members cm where cm.conversation_id=messages.conversation_id and cm.user_id=auth.uid()));
+create policy messages_member_send on public.messages for insert to authenticated with check(sender_id=auth.uid() and exists(select 1 from public.conversation_members cm where cm.conversation_id=messages.conversation_id and cm.user_id=auth.uid()));
+create policy room_member_read on public.rooms for select to authenticated using(exists(select 1 from public.room_members rm where rm.room_id=rooms.id and rm.user_id=auth.uid()));
+create policy room_host_create on public.rooms for insert to authenticated with check(host_id=auth.uid());
+create policy room_member_self_read on public.room_members for select to authenticated using(user_id=auth.uid());
+create policy room_join_self on public.room_members for insert to authenticated with check(user_id=auth.uid());
+create policy room_ready_self_update on public.room_members for update to authenticated using(user_id=auth.uid()) with check(user_id=auth.uid());
+create policy room_events_member_read on public.room_events for select to authenticated using(exists(select 1 from public.room_members rm where rm.room_id=room_events.room_id and rm.user_id=auth.uid()));
+create policy room_events_self_insert on public.room_events for insert to authenticated with check(actor_id=auth.uid() and exists(select 1 from public.room_members rm where rm.room_id=room_events.room_id and rm.user_id=auth.uid()));
